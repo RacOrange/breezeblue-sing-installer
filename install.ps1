@@ -415,115 +415,86 @@ $steps = @(
       if ($proc.ExitCode -ne 0) { throw ('VB-CABLE 安装退出码 ' + $proc.ExitCode) }
       Write-Info 'VB-CABLE 已安装；需要重启后把播放设备设为 CABLE Input、微信麦克风设为 CABLE Output'
     } },
-  @{ Id = 'plugin'; Name = '安装插件'; Action = {
+  @{ Id = 'hostconfig'; Name = '运行时更新与 4.3.0 宿主配置'; Action = {
       $ErrorActionPreference = 'Stop'
       $wg = Find-WhaleGirl
       if (-not $wg) { throw '未找到鲸鲸安装目录' }
-      $plugins = Join-Path $wg 'data\plugins'
-      New-Item -ItemType Directory -Force -Path $plugins | Out-Null
-      $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-      $backup = Join-Path $wg ('data\backup-sing-installer-' + $stamp)
-      $pkg = Join-Path $PSScriptRoot 'payload\plugin'
-      $manifestPath = Join-Path $pkg 'plugin.json'
-      $sourcePath = Join-Path $pkg 'plugin.js'
-      $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-      if ($manifest.Id -ne 'breezeblue-sing' -or $manifest.Api -ne 4) { throw '插件清单无效' }
-      $utf8 = [System.Text.UTF8Encoding]::new($false)
-      $flow = [ordered]@{
-        id = $manifest.Id; api = $manifest.Api; kind = $manifest.Kind
-        hooks = @($manifest.Hooks); permissions = @($manifest.Permissions)
-        executionTimeoutMs = $manifest.ExecutionTimeoutMs; intervalSeconds = $manifest.IntervalSeconds
-        javascript = [System.IO.File]::ReadAllText($sourcePath, $utf8)
-      }
-      $flowBytes = $utf8.GetBytes(($flow | ConvertTo-Json -Depth 6 -Compress))
-      $sha = [System.Security.Cryptography.SHA256]::Create()
-      try { $hash = [BitConverter]::ToString($sha.ComputeHash($flowBytes)).Replace('-', '').ToLowerInvariant() }
-      finally { $sha.Dispose() }
-      $grantPath = Join-Path $plugins 'breezeblue-sing.flow-grant.json'
-      $settings = [ordered]@{
-        coverCli = (Join-Path $Root 'tools\cover.mjs')
-        python = (Join-Path $Root 'engine\venv\Scripts\python.exe')
-        ffmpeg = (Join-Path $Root 'tools\ffmpeg')
-        dataDir = (Join-Path $Root 'data')
-        engine = 'seedvc'; maxSeconds = 30; onlyGroup = $false; autoRender = $true
-        neteaseCookies = (Join-Path $Root 'cookies.txt')
-        voicePython = (Join-Path $Root 'voice\venv\Scripts\python.exe')
-        voiceSender = (Join-Path $Root 'voice\send_cover.py')
-      }
-      if (Test-Path -LiteralPath $grantPath -PathType Leaf) {
-        $prior = Get-Content -LiteralPath $grantPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($prior.settings) {
-          foreach ($entry in $prior.settings.PSObject.Properties) { $settings[$entry.Name] = $entry.Value }
+
+      # 1.0.19 只面向鲸鲸 4.3.0+ 的插件市场/宿主发送；不再写旧版 flow 插件。
+      $pkgPath = Join-Path $wg 'package.json'
+      if (Test-Path -LiteralPath $pkgPath -PathType Leaf) {
+        try {
+          $appVersion = [string](Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+          if ($appVersion -match '^(\d+)\.(\d+)') {
+            $major = [int]$Matches[1]
+            $minor = [int]$Matches[2]
+            if ($major -lt 4 -or ($major -eq 4 -and $minor -lt 3)) {
+              throw ('本安装器 1.0.19 需要鲸鲸 4.3.0 或更高；当前版本：' + $appVersion + '。4.1.x/4.2.x 请继续使用 1.0.18。')
+            }
+          }
+        } catch {
+          if ($_.Exception.Message -like '本安装器 1.0.19*') { throw }
+          Write-Warning ('无法读取鲸鲸版本，继续安装：' + $_.Exception.Message)
         }
       }
-      $grant = [ordered]@{ enabled = $false; fullAccess = $false; hash = $hash; capabilities = [ordered]@{ 'memory.write' = $true }; settings = $settings }
-      $enabledPath = Join-Path $plugins 'breezeblue-sing.enabled'
-      $writer = @(
-        @{ Target = (Join-Path $plugins 'breezeblue-sing.flow.json'); Backup = 'breezeblue-sing.flow.json'; Bytes = $flowBytes },
-        @{ Target = $grantPath; Backup = 'breezeblue-sing.flow-grant.json'; Bytes = $utf8.GetBytes(($grant | ConvertTo-Json -Depth 16 -Compress)) },
-        @{ Target = (Join-Path $plugins 'breezeblue-sing.zip'); Backup = 'breezeblue-sing.zip' },
-        @{ Target = (Join-Path $Root 'voice\send_cover.py'); Backup = 'runtime-send_cover.py'; Source = (Join-Path $PSScriptRoot 'payload\voice\send_cover.py') },
+
+      $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+      $backup = Join-Path $wg ('data\backup-sing-installer-' + $stamp)
+      New-Item -ItemType Directory -Path $backup -Force | Out-Null
+
+      # 运行时脚本仍由安装器覆盖；插件本体由 4.3.0 插件市场安装，不再写旧版 flow/zip。
+      $runtimeFiles = @(
         @{ Target = (Join-Path $Root 'tools\cover.mjs'); Backup = 'runtime-cover.mjs'; Source = (Join-Path $PSScriptRoot 'payload\tools\cover.mjs') },
         @{ Target = (Join-Path $Root 'tools\fetch_song.py'); Backup = 'runtime-fetch_song.py'; Source = (Join-Path $PSScriptRoot 'payload\tools\fetch_song.py') },
         @{ Target = (Join-Path $Root 'tools\netease_weapi.py'); Backup = 'runtime-netease_weapi.py'; Source = (Join-Path $PSScriptRoot 'payload\tools\netease_weapi.py') },
         @{ Target = (Join-Path $Root 'whale-plugin\breeze-prep.mjs'); Backup = 'runtime-breeze-prep.mjs'; Source = (Join-Path $PSScriptRoot 'payload\whale-plugin\breeze-prep.mjs') },
         @{ Target = (Join-Path $Root 'render\render_cover.py'); Backup = 'runtime-render_cover.py'; Source = (Join-Path $PSScriptRoot 'payload\render\render_cover.py') },
-        @{ Target = (Join-Path $Root 'render\cuda_smoke.py'); Backup = 'runtime-cuda_smoke.py'; Source = (Join-Path $PSScriptRoot 'payload\render\cuda_smoke.py') }
+        @{ Target = (Join-Path $Root 'render\cuda_smoke.py'); Backup = 'runtime-cuda_smoke.py'; Source = (Join-Path $PSScriptRoot 'payload\render\cuda_smoke.py') },
+        @{ Target = (Join-Path $Root 'voice\send_cover.py'); Backup = 'runtime-send_cover.py'; Source = (Join-Path $PSScriptRoot 'payload\voice\send_cover.py') }
       )
-      New-Item -ItemType Directory -Path $backup -Force | Out-Null
-      foreach ($name in @('breeze-sing', 'breezeblue-sing')) {
-        foreach ($suffix in @('.flow.json', '.flow-grant.json', '.enabled', '.zip')) {
-          $file = Join-Path $plugins ($name + $suffix)
-          if (Test-Path -LiteralPath $file -PathType Leaf) { Copy-Item -LiteralPath $file -Destination $backup }
-        }
-      }
-      foreach ($item in $writer | Where-Object { $_.Source }) {
-        if (-not (Test-Path -LiteralPath $item.Source -PathType Leaf)) { throw '缺少运行时更新文件' }
+      foreach ($item in $runtimeFiles) {
+        if (-not (Test-Path -LiteralPath $item.Source -PathType Leaf)) { throw ('缺少运行时文件：' + $item.Source) }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null
         if (Test-Path -LiteralPath $item.Target -PathType Leaf) {
-          Copy-Item -LiteralPath $item.Target -Destination (Join-Path $backup $item.Backup)
+          Copy-Item -LiteralPath $item.Target -Destination (Join-Path $backup $item.Backup) -Force
+        }
+        Copy-Item -LiteralPath $item.Source -Destination $item.Target -Force
+      }
+
+      # 4.3.0 宿主用 data\config.json 的 cover.dataRoot 开放 message.sendCover@1。
+      $configPath = Join-Path $wg 'data\config.json'
+      if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+        $configPath = Join-Path $wg 'config.json'
+      }
+      if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw '未找到鲸鲸 config.json' }
+      Copy-Item -LiteralPath $configPath -Destination (Join-Path $backup 'whalegirl-config.json') -Force
+      $cfg = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if (-not ($cfg.PSObject.Properties.Name -contains 'cover')) {
+        $cfg | Add-Member -NotePropertyName cover -NotePropertyValue ([pscustomobject]@{}) -Force
+      }
+      $dataRoot = (Join-Path $Root 'data')
+      $cfg.cover | Add-Member -NotePropertyName dataRoot -NotePropertyValue $dataRoot -Force
+      $utf8 = New-Object System.Text.UTF8Encoding($false)
+      [System.IO.File]::WriteAllText($configPath, ($cfg | ConvertTo-Json -Depth 32), $utf8)
+      Write-Info ('已写入宿主 cover.dataRoot：' + $dataRoot)
+
+      # 清掉旧版 flow 插件文件，避免 4.3.0 里旧 JS 插件与市场插件重复抢点歌；先备份。
+      $plugins = Join-Path $wg 'data\plugins'
+      if (Test-Path -LiteralPath $plugins -PathType Container) {
+        $legacyBackup = Join-Path $backup 'legacy-plugin'
+        New-Item -ItemType Directory -Path $legacyBackup -Force | Out-Null
+        foreach ($name in @('breeze-sing', 'breezeblue-sing')) {
+          foreach ($suffix in @('.flow.json', '.flow-grant.json', '.enabled', '.zip')) {
+            $file = Join-Path $plugins ($name + $suffix)
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+              Copy-Item -LiteralPath $file -Destination $legacyBackup -Force
+              Remove-Item -LiteralPath $file -Force
+            }
+          }
         }
       }
-      $markerBackup = Join-Path $backup 'breezeblue-sing.enabled'
-      $updated = [System.Collections.Generic.List[object]]::new()
-      $temps = [System.Collections.Generic.List[string]]::new()
-      try {
-        foreach ($item in $writer) {
-          New-Item -ItemType Directory -Path (Split-Path -Parent $item.Target) -Force | Out-Null
-          $temp = $item.Target + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-          $temps.Add($temp)
-          if ($item.Source) { Copy-Item -LiteralPath $item.Source -Destination $temp }
-          elseif ($item.Bytes) { [System.IO.File]::WriteAllBytes($temp, $item.Bytes) }
-          else {
-            $zip = $temp + '.zip'
-            $temps.Add($zip)
-            Compress-Archive -LiteralPath @($manifestPath, $sourcePath) -DestinationPath $zip
-            Move-Item -LiteralPath $zip -Destination $temp
-          }
-          $item.Temp = $temp
-        }
-        if (Test-Path -LiteralPath $enabledPath -PathType Leaf) { Remove-Item -LiteralPath $enabledPath }
-        foreach ($item in $writer) {
-          if (Test-Path -LiteralPath $item.Target -PathType Leaf) {
-            [System.IO.File]::Replace($item.Temp, $item.Target, [System.Management.Automation.Language.NullString]::Value)
-          } else {
-            [System.IO.File]::Move($item.Temp, $item.Target)
-          }
-          $updated.Add($item)
-        }
-      } catch {
-        foreach ($item in $updated) {
-          $original = Join-Path $backup $item.Backup
-          if (Test-Path -LiteralPath $original -PathType Leaf) { Copy-Item -LiteralPath $original -Destination $item.Target -Force }
-          elseif (Test-Path -LiteralPath $item.Target -PathType Leaf) { Remove-Item -LiteralPath $item.Target }
-        }
-        if (Test-Path -LiteralPath $markerBackup -PathType Leaf) { Copy-Item -LiteralPath $markerBackup -Destination $enabledPath -Force }
-        throw
-      } finally {
-        foreach ($temp in $temps) {
-          if (Test-Path -LiteralPath $temp -PathType Leaf) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue }
-        }
-      }
-      Write-Info ('插件已覆盖，设置已保留；请在插件市场重新授权启用新版。备份：' + $backup)
+
+      Write-Info ('运行时脚本已更新；插件请到 4.3.0 插件市场安装/更新 Breezeblue 翻唱 2.3.2。备份：' + $backup)
     } },
   @{ Id = 'reference'; Name = '方案 B：复用鲸鲸语音'; Action = {
       $script:ReferenceDeferred = $false
@@ -618,7 +589,7 @@ $steps = @(
     } }
 )
 
-Write-Host 'Breezeblue 翻唱运行时安装器 1.0.18' -ForegroundColor Green
+Write-Host 'Breezeblue 翻唱运行时安装器 1.0.19' -ForegroundColor Green
 Write-Host ('安装目录：' + $Root)
 if ($DryRun) { Write-Host '模式：DryRun（只检测，不下载、不写入）' -ForegroundColor Yellow }
 
@@ -664,13 +635,14 @@ if ($DryRun) {
 } elseif ($pending.Count -eq 0 -and -not $didRun) {
   Write-Host ''
   Write-Host '所有步骤均已完成，本次没有修改。' -ForegroundColor Green
-  Write-Host '如果你是从旧版升级，请用 -ForceSteps 重新部署新脚本/插件：' -ForegroundColor Yellow
-  Write-Host '  install.cmd -OnlyStep plugin -ForceSteps plugin' -ForegroundColor Yellow
+  Write-Host '如果你是从旧版升级，请用 -ForceSteps 重新部署新脚本/宿主配置：' -ForegroundColor Yellow
+  Write-Host '  install.cmd -OnlyStep hostconfig -ForceSteps hostconfig' -ForegroundColor Yellow
 } else {
   Write-Host ''
   Write-Host '安装完成！下一步：' -ForegroundColor Green
   Write-Host ' 1) 重启电脑'
   Write-Host ' 2) 声音设置：输出选 CABLE Input，输入选 CABLE Output'
-  Write-Host ' 3) 启动鲸鲸，在插件市场启用 Breezeblue 翻唱'
-  Write-Host ' 4) 完成方案 B 后，私聊发：点歌 加入的歌名'
+  Write-Host ' 3) 启动鲸鲸，在插件市场安装/更新 Breezeblue 翻唱 2.3.2'
+  Write-Host ' 4) 插件设置 dataDir 填运行时 data 目录（宿主 cover.dataRoot 已由安装器写入）'
+  Write-Host ' 5) 完成方案 B 后，私聊发：点歌 加入的歌名'
 }

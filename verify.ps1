@@ -67,12 +67,14 @@ Check 'VB-CABLE 设备' ([bool]$cable)
 $wg = Find-WG
 if ($wg) {
   $plugins = Join-Path $wg 'data\plugins'
-  Check '插件 flow' (Test-Path (Join-Path $plugins 'breezeblue-sing.flow.json'))
-  Check '插件授权' (Test-Path (Join-Path $plugins 'breezeblue-sing.flow-grant.json'))
   try {
     $cfg = Get-Content (Join-Path $wg 'data\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    Check 'JS 插件总闸' ($cfg.features.javascriptPlugins -eq $true)
-  } catch { Check 'JS 插件总闸' $false 'config 解析失败' }
+    $coverRoot = [string]$cfg.cover.dataRoot
+    $expected = Join-Path $Root 'data'
+    Check '宿主 cover.dataRoot 已配置' ([bool]$coverRoot) ('cover.dataRoot=' + $coverRoot)
+    Check 'cover.dataRoot 指向运行时 data' ($coverRoot -and ([IO.Path]::GetFullPath($coverRoot) -ieq [IO.Path]::GetFullPath($expected))) ('期望=' + $expected)
+    Check '旧版插件 flow 已清理' (-not (Test-Path -LiteralPath (Join-Path $plugins 'breezeblue-sing.flow.json')))
+  } catch { Check '宿主 cover.dataRoot 配置' $false ('config 解析失败：' + $_.Exception.Message) }
 }
 
 $cli = Join-Path $Root 'tools\cover.mjs'
